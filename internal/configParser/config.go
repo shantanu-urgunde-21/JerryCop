@@ -1,7 +1,9 @@
 package configparser
 
 import (
+	"maps"
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -94,8 +96,8 @@ func LoadConfig() (Proxy, error) {
 		Servers: rawConfig.Servers,
 	}
 
-	for _, sc := range rawConfig.Servers {
-		proxy.ServerConfig = append(proxy.ServerConfig, sc)
+	for _, name := range slices.Sorted(maps.Keys(rawConfig.Servers)) {
+		proxy.ServerConfig = append(proxy.ServerConfig, rawConfig.Servers[name])
 	}
 
 	return proxy, nil

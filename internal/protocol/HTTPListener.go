@@ -18,7 +18,7 @@ type HTTPListener struct {
 }
 
 func NewHTTPListener(listenAddr string, MaxConcReq int, ShardedChans []chan request.RequestsJob) *HTTPListener {
-	if ShardedChans == nil {
+	if len(ShardedChans) == 0 {
 		return nil
 	}
 

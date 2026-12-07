@@ -4,6 +4,7 @@ import (
 	configparser "JerryCop/internal/configParser"
 	"JerryCop/internal/protocol"
 	request "JerryCop/internal/request"
+	"JerryCop/internal/router"
 	workers "JerryCop/internal/workers"
 	"fmt"
 	"net/http"
@@ -30,18 +31,20 @@ func main() {
 
 	// Step2: Create Dedicated Channels
 	numShards := runtime.NumCPU()
+	chanBuf := max(1, ProxySettings.MaxConcReq/numShards)
 	shardedChans := make([]chan request.RequestsJob, numShards)
 	for i := 0; i < numShards; i++ {
-		shardedChans[i] = make(chan request.RequestsJob, ProxySettings.MaxConcReq/numShards)
+		shardedChans[i] = make(chan request.RequestsJob, chanBuf)
 	}
 
 	// Step3: Spawn Workers
 	var workersWg sync.WaitGroup
+	routerState := router.State{}.NewState(&ProxySettings)
 
-	workersPerShard := ProxySettings.NumWorkers / numShards
+	workersPerShard := max(1, ProxySettings.NumWorkers/numShards)
 	for shardIdx := 0; shardIdx < numShards; shardIdx++ {
 		for w := 0; w < workersPerShard; w++ {
-			worker := &workers.Worker{Id: uuid.NewString()}
+			worker := &workers.Worker{Id: uuid.NewString(), State: &routerState}
 			workersWg.Add(1)
 			go worker.Start(&ProxySettings, shardedChans[shardIdx], &workersWg)
 		}

@@ -1,3 +1,5 @@
 internal/configParser/config_test.go
 bench/
-jerrycop.exe
+*.exe
+*.exe~
+bin/

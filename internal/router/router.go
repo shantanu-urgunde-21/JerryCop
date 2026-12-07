@@ -4,54 +4,32 @@ import (
 	configparser "JerryCop/internal/configParser"
 	"JerryCop/internal/request"
 	"errors"
+	"math"
 	"math/rand/v2"
 )
 
 // note to self: will add ip-hash based and weighted round robin in future
 
-func getPathRandom(job *request.RequestsJob, proxySettings *configparser.Proxy, state *State) (string, error) {
-	routing, found := FindMatchingServer(job.Req.URL.Path, proxySettings.ServerConfig)
-	if !found || len(routing.ProxyPass) == 0 {
-		return "", errors.New("no matching upstream server found for path")
-	}
-
-	randIndex := rand.IntN(len(routing.ProxyPass))
-	chosenUpstream := routing.ProxyPass[randIndex]
-
-	return BuildTargetURL(chosenUpstream, job.Req.URL.Path, job.Req.URL.RawQuery)
+func pickRandom(routing *configparser.Routing) string {
+	return routing.ProxyPass[rand.IntN(len(routing.ProxyPass))]
 }
 
-func getPathRoundRobin(job *request.RequestsJob, proxySettings *configparser.Proxy, state *State) (string, error) {
-	routing, found := FindMatchingServer(job.Req.URL.Path, proxySettings.ServerConfig)
-	if !found || len(routing.ProxyPass) == 0 {
-		return "", errors.New("no matching upstream server found for path")
-	}
-
+func pickRoundRobin(routing *configparser.Routing, state *State) string {
 	upstreams := routing.ProxyPass
-	prefix := routing.Prefix
-	var chosenUpstream string
-	if state != nil && state.RoundRobinIndex != nil && state.RoundRobinIndex[prefix] != nil {
-		idx := state.RoundRobinIndex[prefix].Add(1) - 1
-		chosenUpstream = upstreams[idx%uint64(len(upstreams))]
-	} else {
-		chosenUpstream = upstreams[0]
+	if state != nil && state.RoundRobinIndex != nil && state.RoundRobinIndex[routing.Prefix] != nil {
+		idx := state.RoundRobinIndex[routing.Prefix].Add(1) - 1
+		return upstreams[idx%uint64(len(upstreams))]
 	}
-
-	return BuildTargetURL(chosenUpstream, job.Req.URL.Path, job.Req.URL.RawQuery)
+	return upstreams[0]
 }
 
-func getPathLeastConn(job *request.RequestsJob, proxySettings *configparser.Proxy, state *State) (string, error) {
-	routing, found := FindMatchingServer(job.Req.URL.Path, proxySettings.ServerConfig)
-	if !found || len(routing.ProxyPass) == 0 {
-		return "", errors.New("no matching upstream server found for path")
-	}
-
+func pickLeastConn(routing *configparser.Routing, state *State) (string, func()) {
 	upstreams := routing.ProxyPass
 	chosenUpstream := upstreams[0]
 
-	if state != nil && len(upstreams) > 1 {
-		minConns := state.NumOfConns[chosenUpstream].Load()
-		for _, u := range upstreams[1:] {
+	if state != nil && state.NumOfConns != nil && len(upstreams) > 1 {
+		var minConns int64 = math.MaxInt64
+		for _, u := range upstreams {
 			if counter := state.NumOfConns[u]; counter != nil {
 				if c := counter.Load(); c < minConns {
 					minConns = c
@@ -61,35 +39,52 @@ func getPathLeastConn(job *request.RequestsJob, proxySettings *configparser.Prox
 		}
 	}
 
+	var release func()
 	if state != nil && state.NumOfConns != nil {
 		if counter := state.NumOfConns[chosenUpstream]; counter != nil {
 			counter.Add(1)
-			if job != nil && job.Done != nil {
-				go func() {
-					<-job.Done
-					counter.Add(-1)
-				}()
-			}
+			release = func() { counter.Add(-1) }
 		}
 	}
 
-	return BuildTargetURL(chosenUpstream, job.Req.URL.Path, job.Req.URL.RawQuery)
+	return chosenUpstream, release
 }
 
-func GetPath(job *request.RequestsJob, proxySettings *configparser.Proxy, state ...*State) (string, error) {
+func Resolve(job *request.RequestsJob, proxySettings *configparser.Proxy, state ...*State) (string, configparser.ProxyHeader, func(), error) {
 	var s *State
 	if len(state) > 0 {
 		s = state[0]
 	}
 
-	switch proxySettings.DistAlgo {
-	case "RANDOM":
-		return getPathRandom(job, proxySettings, s)
-	case "ROUND_ROBIN":
-		return getPathRoundRobin(job, proxySettings, s)
-	case "LEAST_CONNECTION", "LEAST_CONN":
-		return getPathLeastConn(job, proxySettings, s)
+	routing, found := FindMatchingServer(job.Req.URL.Path, proxySettings.ServerConfig)
+	if !found || len(routing.ProxyPass) == 0 {
+		return "", configparser.ProxyHeader{}, nil, errors.New("no matching upstream server found for path")
 	}
 
-	return "", errors.New("could not get path.")
+	var chosenUpstream string
+	var release func()
+	switch proxySettings.DistAlgo {
+	case "RANDOM":
+		chosenUpstream = pickRandom(routing)
+	case "ROUND_ROBIN":
+		chosenUpstream = pickRoundRobin(routing, s)
+	case "LEAST_CONNECTION", "LEAST_CONN":
+		chosenUpstream, release = pickLeastConn(routing, s)
+	default:
+		return "", configparser.ProxyHeader{}, nil, errors.New("could not get path.")
+	}
+
+	targetURL, err := BuildTargetURL(chosenUpstream, job.Req.URL.Path, job.Req.URL.RawQuery)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return "", configparser.ProxyHeader{}, nil, err
+	}
+	return targetURL, routing.ProxyHeaders, release, nil
+}
+
+func GetPath(job *request.RequestsJob, proxySettings *configparser.Proxy, state ...*State) (string, error) {
+	targetURL, _, _, err := Resolve(job, proxySettings, state...)
+	return targetURL, err
 }

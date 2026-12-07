@@ -35,7 +35,8 @@ var bufferPool = sync.Pool{
 
 // Workers are taking Requests till the Channel is open.
 type Worker struct {
-	Id string
+	Id    string
+	State *router.State
 }
 
 // Start consumes jobs from RequestsChan and processes them concurrently.
@@ -77,12 +78,15 @@ func (w *Worker) handleJob(job *request.RequestsJob, client *http.Client, ProxyS
 	// Get the path to the response is being sent to, .
 	// The algorithm is based on the configuration in the config.
 	// The work of load balancing management is also managed by the router.
-	forwardPath, err := router.GetPath(job, ProxySettings)
+	forwardPath, headers, release, err := router.Resolve(job, ProxySettings, w.State)
 	if err != nil {
 		http.Error(job.Writer, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
-	forwardRequest(job, client, forwardPath)
+	if release != nil {
+		defer release()
+	}
+	forwardRequest(job, client, forwardPath, headers)
 }
 
 // Hop-by-hop headers that must not be forwarded by a proxy (RFC 7230 Section 6.1).
@@ -103,7 +107,7 @@ var hopHeaders = map[string]bool{
 //
 // It copies the incoming headers, executes the request using client,
 // and then copies the response headers and status code to job.Writer and sends to client
-func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL string) {
+func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL string, headers configParser.ProxyHeader) {
 	upstreamReq, err := http.NewRequest(job.Req.Method, targetURL, job.Req.Body)
 	if err != nil {
 		http.Error(job.Writer, "Bad Gateway", http.StatusBadGateway)
@@ -113,6 +117,15 @@ func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL str
 	// Preserve content length for POST/PUT payloads
 	upstreamReq.ContentLength = job.Req.ContentLength
 	copyHeaders(job.Req.Header, upstreamReq.Header)
+	if headers.Host != "" {
+		upstreamReq.Host = headers.Host
+	}
+	if headers.XRealIP != "" {
+		upstreamReq.Header.Set("X-Real-IP", headers.XRealIP)
+	}
+	if headers.XForwardedFor != "" {
+		upstreamReq.Header.Set("X-Forwarded-For", headers.XForwardedFor)
+	}
 
 	resp, err := client.Do(upstreamReq)
 	if err != nil {

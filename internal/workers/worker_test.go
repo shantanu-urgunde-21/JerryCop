@@ -3,6 +3,7 @@ package workers
 import (
 	"JerryCop/internal/configParser"
 	"JerryCop/internal/request"
+	"JerryCop/internal/router"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +51,7 @@ func TestForwardRequest_Success(t *testing.T) {
 		Done:   make(chan struct{}),
 	}
 
-	forwardRequest(job, defaultClient, backend.URL+"/data")
+	forwardRequest(job, defaultClient, backend.URL+"/data", configparser.ProxyHeader{})
 
 	resp := rec.Result()
 	if resp.StatusCode != http.StatusAccepted {
@@ -77,7 +78,7 @@ func TestForwardRequest_BackendDown(t *testing.T) {
 	}
 
 	// Port 1 is not running anything
-	forwardRequest(job, defaultClient, "http://127.0.0.1:1/nonexistent")
+	forwardRequest(job, defaultClient, "http://127.0.0.1:1/nonexistent", configparser.ProxyHeader{})
 
 	resp := rec.Result()
 	if resp.StatusCode != http.StatusBadGateway {
@@ -139,4 +140,84 @@ func TestWorker_Start(t *testing.T) {
 
 	close(ch)
 	wg.Wait()
+}
+
+func TestWorker_Start_RoundRobinState(t *testing.T) {
+	backend1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("b1"))
+	}))
+	defer backend1.Close()
+
+	backend2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("b2"))
+	}))
+	defer backend2.Close()
+
+	proxyCfg := &configparser.Proxy{
+		DistAlgo: "ROUND_ROBIN",
+		ServerConfig: []configparser.ServerConfig{
+			{
+				ServerRouting: []configparser.Routing{
+					{
+						Prefix:    "/",
+						ProxyPass: []string{backend1.URL, backend2.URL},
+					},
+				},
+			},
+		},
+	}
+
+	state := router.State{}.NewState(proxyCfg)
+	ch := make(chan request.RequestsJob, 2)
+	var wg sync.WaitGroup
+	w := &Worker{Id: "worker-rr", State: &state}
+
+	wg.Add(1)
+	go w.Start(proxyCfg, ch, &wg)
+
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		ch <- request.RequestsJob{
+			ID:     "rr",
+			Req:    httptest.NewRequest("GET", "/test", nil),
+			Writer: rec,
+			Done:   done,
+		}
+		<-done
+		seen[rec.Body.String()] = true
+	}
+
+	close(ch)
+	wg.Wait()
+
+	if !seen["b1"] || !seen["b2"] {
+		t.Fatalf("expected requests to hit both backends, got %v", seen)
+	}
+}
+
+func TestForwardRequest_ProxyHeaders(t *testing.T) {
+	var gotHost, gotRealIP, gotFwdFor string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotRealIP = r.Header.Get("X-Real-IP")
+		gotFwdFor = r.Header.Get("X-Forwarded-For")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/test", nil)
+	job := &request.RequestsJob{ID: "hdr", Req: req, Writer: rec, Done: make(chan struct{})}
+
+	forwardRequest(job, defaultClient, backend.URL+"/test", configparser.ProxyHeader{
+		Host:          "internal.local",
+		XRealIP:       "10.0.0.5",
+		XForwardedFor: "10.0.0.5",
+	})
+
+	if gotHost != "internal.local" || gotRealIP != "10.0.0.5" || gotFwdFor != "10.0.0.5" {
+		t.Fatalf("unexpected headers: Host=%q X-Real-IP=%q X-Forwarded-For=%q", gotHost, gotRealIP, gotFwdFor)
+	}
 }

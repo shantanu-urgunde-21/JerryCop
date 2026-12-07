@@ -11,9 +11,12 @@ import (
 )
 
 func TestNewHTTPListener(t *testing.T) {
-	// Nil channel should return nil
+	// Nil or empty channel slice should return nil
 	if listener := NewHTTPListener(":8080", 100, nil); listener != nil {
 		t.Fatal("expected nil listener for nil RequestsChan")
+	}
+	if listener := NewHTTPListener(":8080", 100, []chan request.RequestsJob{}); listener != nil {
+		t.Fatal("expected nil listener for empty ShardedChans")
 	}
 
 	ch := make(chan request.RequestsJob, 10)

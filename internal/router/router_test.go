@@ -5,7 +5,6 @@ import (
 	configparser "JerryCop/internal/configParser"
 	"net/http/httptest"
 	"testing"
-	"time"
 )
 
 func TestGetPath_Random(t *testing.T) {
@@ -140,9 +139,8 @@ func TestGetPath_LeastConnection(t *testing.T) {
 
 	state := State{}.NewState(cfg)
 
-	done1 := make(chan struct{})
 	req1 := httptest.NewRequest("GET", "/api/data", nil)
-	target1, err := GetPath(&request.RequestsJob{Req: req1, Done: done1}, cfg, &state)
+	target1, _, release1, err := Resolve(&request.RequestsJob{Req: req1}, cfg, &state)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -154,9 +152,8 @@ func TestGetPath_LeastConnection(t *testing.T) {
 	}
 
 	// Request 2 should choose 10.0.0.2 since 10.0.0.1 has 1 active connection
-	done2 := make(chan struct{})
 	req2 := httptest.NewRequest("GET", "/api/data", nil)
-	target2, err := GetPath(&request.RequestsJob{Req: req2, Done: done2}, cfg, &state)
+	target2, _, release2, err := Resolve(&request.RequestsJob{Req: req2}, cfg, &state)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -168,24 +165,15 @@ func TestGetPath_LeastConnection(t *testing.T) {
 	}
 
 	// Finish request 1 (on 10.0.0.1)
-	close(done1)
-
-	// Wait for goroutine to decrement
-	for i := 0; i < 50; i++ {
-		if state.NumOfConns["http://10.0.0.1:8000"].Load() == 0 {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	release1()
 	if c := state.NumOfConns["http://10.0.0.1:8000"].Load(); c != 0 {
 		t.Errorf("expected 0 active conns on 10.0.0.1, got %d", c)
 	}
 
 	// Now 10.0.0.1 has 0 active connections while 10.0.0.2 still has 1 active connection
 	// Request 3 must be routed to 10.0.0.1
-	done3 := make(chan struct{})
 	req3 := httptest.NewRequest("GET", "/api/data", nil)
-	target3, err := GetPath(&request.RequestsJob{Req: req3, Done: done3}, cfg, &state)
+	target3, _, release3, err := Resolve(&request.RequestsJob{Req: req3}, cfg, &state)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -193,8 +181,8 @@ func TestGetPath_LeastConnection(t *testing.T) {
 		t.Errorf("expected target3 to be 10.0.0.1, got %s", target3)
 	}
 
-	close(done2)
-	close(done3)
+	release2()
+	release3()
 }
 
 func TestGetPath_LeastConnAlias(t *testing.T) {
@@ -264,5 +252,30 @@ func TestGetPath_SingleServerMultiplePrefixes(t *testing.T) {
 	}
 	if targetRoot != "http://10.0.0.1:8000/about" {
 		t.Errorf("expected 10.0.0.1, got %s", targetRoot)
+	}
+}
+
+func TestGetPath_LeastConnNilStateMaps(t *testing.T) {
+	cfg := &configparser.Proxy{
+		DistAlgo: "LEAST_CONNECTION",
+		ServerConfig: []configparser.ServerConfig{
+			{
+				ServerRouting: []configparser.Routing{
+					{
+						Prefix:    "/api",
+						ProxyPass: []string{"http://10.0.0.1:8000", "http://10.0.0.2:8000"},
+					},
+				},
+			},
+		},
+	}
+
+	req := httptest.NewRequest("GET", "/api/data", nil)
+	target, err := GetPath(&request.RequestsJob{Req: req}, cfg, &State{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if target != "http://10.0.0.1:8000/api/data" {
+		t.Errorf("expected fallback to 10.0.0.1, got %s", target)
 	}
 }
