@@ -6,6 +6,7 @@ import (
 	request "JerryCop/internal/request"
 	"JerryCop/internal/router"
 	workers "JerryCop/internal/workers"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,14 +16,14 @@ import (
 	"syscall"
 
 	"github.com/google/uuid"
-
-	_ "github.com/joho/godotenv"
 )
 
 func main() {
+	configPath := flag.String("config", "config/config.yaml", "path to config file")
+	flag.Parse()
 
 	// Step1: Load Config
-	ProxySettings, err := configparser.LoadConfig()
+	ProxySettings, err := configparser.LoadConfigFromPath(*configPath)
 
 	if err != nil {
 		fmt.Println("Error loading config:", err)

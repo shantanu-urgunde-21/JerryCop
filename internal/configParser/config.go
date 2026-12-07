@@ -1,7 +1,10 @@
 package configparser
 
 import (
+	"errors"
+	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 
@@ -22,6 +25,8 @@ type Proxy struct {
 	NumWorkers   int                     `yaml:"NumWorkers"`
 	MaxConcReq   int                     `yaml:"MaxConcReq"`
 	DistAlgo     string                  `yaml:"DistAlgo"`
+	TLSCert      string                  `yaml:"TLSCert"`
+	TLSKey       string                  `yaml:"TLSKey"`
 	Servers      map[string]ServerConfig `yaml:"Servers"`
 	ServerConfig []ServerConfig          `yaml:"ServerConfig"`
 }
@@ -37,17 +42,28 @@ type ServerConfig struct {
 type Routings []Routing
 
 func (r *Routings) UnmarshalYAML(value *yaml.Node) error {
-	var single Routing
-	if err := value.Decode(&single); err == nil && single.Prefix != "" {
+	node := value
+	if node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		var single Routing
+		if err := node.Decode(&single); err != nil {
+			return err
+		}
 		*r = []Routing{single}
 		return nil
+	case yaml.SequenceNode:
+		var multi []Routing
+		if err := node.Decode(&multi); err != nil {
+			return err
+		}
+		*r = multi
+		return nil
+	default:
+		return fmt.Errorf("unexpected YAML node kind %d for Routing", node.Kind)
 	}
-	var multi []Routing
-	if err := value.Decode(&multi); err != nil {
-		return err
-	}
-	*r = multi
-	return nil
 }
 
 // Routing defines the rules for matching incoming requests and forwarding
@@ -70,14 +86,18 @@ type configFile struct {
 		NumWorkers int    `yaml:"NumWorkers"`
 		MaxConcReq int    `yaml:"MaxConcReq"`
 		DistAlgo   string `yaml:"DistAlgo"`
+		TLSCert    string `yaml:"TLSCert"`
+		TLSKey     string `yaml:"TLSKey"`
 	} `yaml:"Proxy"`
 	Servers map[string]ServerConfig `yaml:"Servers"`
 }
 
 func LoadConfig() (Proxy, error) {
-	configPath := "config/config.yaml"
-	data, err := os.ReadFile(configPath)
+	return LoadConfigFromPath("config/config.yaml")
+}
 
+func LoadConfigFromPath(path string) (Proxy, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return defaultProxy(), err
 	}
@@ -92,6 +112,8 @@ func LoadConfig() (Proxy, error) {
 		NumWorkers: rawConfig.Proxy.NumWorkers,
 		MaxConcReq: rawConfig.Proxy.MaxConcReq,
 		DistAlgo:   rawConfig.Proxy.DistAlgo,
+		TLSCert:    rawConfig.Proxy.TLSCert,
+		TLSKey:     rawConfig.Proxy.TLSKey,
 
 		Servers: rawConfig.Servers,
 	}
@@ -101,6 +123,47 @@ func LoadConfig() (Proxy, error) {
 	}
 
 	return proxy, nil
+}
+
+// Validate checks that required fields and upstream URLs are valid before startup.
+func (p *Proxy) Validate() error {
+	if p == nil {
+		return errors.New("proxy config is nil")
+	}
+	if p.ProxyPort == "" {
+		return errors.New("ProxyPort must be non-empty")
+	}
+	if p.MaxConcReq <= 0 {
+		return fmt.Errorf("MaxConcReq must be > 0, got %d", p.MaxConcReq)
+	}
+	if (p.TLSCert == "") != (p.TLSKey == "") {
+		return errors.New("both TLSCert and TLSKey must be set together")
+	}
+	switch p.DistAlgo {
+	case "ROUND_ROBIN", "RANDOM", "LEAST_CONNECTION", "LEAST_CONN":
+	default:
+		return fmt.Errorf("unsupported DistAlgo %q", p.DistAlgo)
+	}
+
+	routeCount := 0
+	for i, srv := range p.ServerConfig {
+		for j, route := range srv.ServerRouting {
+			routeCount++
+			if len(route.ProxyPass) == 0 {
+				return fmt.Errorf("server[%d].routing[%d] (%q) has no ProxyPass upstreams", i, j, route.Prefix)
+			}
+			for _, rawURL := range route.ProxyPass {
+				u, err := url.Parse(rawURL)
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return fmt.Errorf("invalid ProxyPass URL %q", rawURL)
+				}
+			}
+		}
+	}
+	if routeCount == 0 {
+		return errors.New("at least one routing rule is required")
+	}
+	return nil
 }
 
 func defaultProxy() Proxy {

@@ -22,14 +22,26 @@ func FindMatchingServer(reqPath string, servers []configparser.ServerConfig) (*c
 	for i := range servers {
 		for j := range servers[i].ServerRouting {
 			prefix := servers[i].ServerRouting[j].Prefix
-			if MatchPrefix(reqPath, prefix) && len(prefix) > longest {
-				longest = len(prefix)
+			if !MatchPrefix(reqPath, prefix) {
+				continue
+			}
+			// Compare normalized prefix length so "/api/" doesn't falsely beat "/api".
+			normLen := normalizedPrefixLen(prefix)
+			if normLen > longest {
+				longest = normLen
 				bestMatch = &servers[i].ServerRouting[j]
 			}
 		}
 	}
 
 	return bestMatch, bestMatch != nil
+}
+
+func normalizedPrefixLen(prefix string) int {
+	if prefix == "" || prefix == "/" {
+		return len(prefix)
+	}
+	return len(strings.TrimSuffix(prefix, "/"))
 }
 
 // BuildTargetURL joins the upstream base server URL with the request path

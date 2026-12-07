@@ -6,8 +6,8 @@ run:
 
 # Run tests
 test:
-	go test -v ./...
+	go test -race -v ./...
 
 # Build binary
 build:
-	go build -o bin/jerrycop.exe ./cmd/main.go
+	go build -o bin/jerrycop ./cmd/main.go
