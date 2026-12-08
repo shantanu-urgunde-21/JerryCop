@@ -17,10 +17,12 @@ var reqCounter atomic.Uint64
 
 // ListenerConfig configures an HTTPListener instance.
 type ListenerConfig struct {
-	Addr       string
-	MaxConcReq int
-	TLSCert    string
-	TLSKey     string
+	Addr           string
+	MaxConcReq     int
+	TLSCert        string
+	TLSKey         string
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 type HTTPListener struct {
@@ -28,6 +30,7 @@ type HTTPListener struct {
 	ShardedChans []chan request.RequestsJob
 	TLSCert      string
 	TLSKey       string
+	rateLimiter  *IPRateLimiter
 }
 
 func NewHTTPListener(listenAddr string, MaxConcReq int, ShardedChans []chan request.RequestsJob) *HTTPListener {
@@ -52,20 +55,25 @@ func NewHTTPListenerWithConfig(cfg ListenerConfig, ShardedChans []chan request.R
 
 	mux.PathPrefix("/").HandlerFunc(listener.handleRequest)
 
+	handler := limitMiddleware(cfg.MaxConcReq, mux)
+	if cfg.RateLimitRPS > 0 {
+		listener.rateLimiter = NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
+		handler = rateLimitMiddleware(listener.rateLimiter, handler)
+	}
+
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
 
-	Limit := limitMiddleware(cfg.MaxConcReq, mux)
 	listener.Server = &http.Server{
 		Addr:         cfg.Addr,
-		Handler:      Limit,
-		Protocols:    protocols,
-		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
+		Handler:      handler,
 		WriteTimeout: time.Second * 30,
 		ReadTimeout:  time.Second * 10,
 		IdleTimeout:  time.Minute,
+		Protocols:    protocols,
+		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 
 	return listener
@@ -86,7 +94,6 @@ func (s *HTTPListener) handleRequest(w http.ResponseWriter, r *http.Request) {
 	s.ShardedChans[shard] <- job
 	<-done
 }
-
 
 func limitMiddleware(maxConcurrent int, next http.Handler) http.Handler {
 	if maxConcurrent < 1 {
@@ -121,5 +128,8 @@ func (s *HTTPListener) Listen() error {
 }
 
 func (s *HTTPListener) Shutdown(ctx context.Context) error {
+	if s.rateLimiter != nil {
+		s.rateLimiter.Stop()
+	}
 	return s.Server.Shutdown(ctx)
 }

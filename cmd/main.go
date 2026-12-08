@@ -59,10 +59,12 @@ func main() {
 
 	// Step4: spawns Listener and listens to the incoming requests.
 	Listener := protocol.NewHTTPListenerWithConfig(protocol.ListenerConfig{
-		Addr:       ProxySettings.ProxyPort,
-		MaxConcReq: ProxySettings.MaxConcReq,
-		TLSCert:    ProxySettings.TLSCert,
-		TLSKey:     ProxySettings.TLSKey,
+		Addr:           ProxySettings.ProxyPort,
+		MaxConcReq:     ProxySettings.MaxConcReq,
+		TLSCert:        ProxySettings.TLSCert,
+		TLSKey:         ProxySettings.TLSKey,
+		RateLimitRPS:   ProxySettings.RateLimitRPS,
+		RateLimitBurst: ProxySettings.RateLimitBurst,
 	}, shardedChans)
 	if Listener == nil {
 		fmt.Printf("Error creating Listener for port %s\n", ProxySettings.ProxyPort)
