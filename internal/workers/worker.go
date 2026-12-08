@@ -23,6 +23,7 @@ var defaultTransport = &http.Transport{
 	MaxIdleConnsPerHost: 5000,
 	IdleConnTimeout:     90 * time.Second,
 	DisableCompression:  true,
+	ForceAttemptHTTP2:   true,
 }
 
 // Shared HTTP Client

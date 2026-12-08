@@ -58,7 +58,12 @@ func main() {
 	}
 
 	// Step4: spawns Listener and listens to the incoming requests.
-	Listener := protocol.NewHTTPListener(ProxySettings.ProxyPort, ProxySettings.MaxConcReq, shardedChans)
+	Listener := protocol.NewHTTPListenerWithConfig(protocol.ListenerConfig{
+		Addr:       ProxySettings.ProxyPort,
+		MaxConcReq: ProxySettings.MaxConcReq,
+		TLSCert:    ProxySettings.TLSCert,
+		TLSKey:     ProxySettings.TLSKey,
+	}, shardedChans)
 	if Listener == nil {
 		fmt.Printf("Error creating Listener for port %s\n", ProxySettings.ProxyPort)
 		os.Exit(1)
@@ -80,7 +85,7 @@ func main() {
 	// Drain active HTTP handlers before closing shard channels so sends never panic.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_ = Listener.Server.Shutdown(ctx)
+	_ = Listener.Shutdown(ctx)
 
 	// Tell the workers threads to stop taking the requests.
 	for _, ch := range shardedChans {
