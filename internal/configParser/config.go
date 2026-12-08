@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"slices"
@@ -21,14 +22,16 @@ import (
 // Proxy holds the proxy's runtime configuration and the configuration
 // of all registered backend server groups.
 type Proxy struct {
-	ProxyPort    string                  `yaml:"ProxyPort"`
-	NumWorkers   int                     `yaml:"NumWorkers"`
-	MaxConcReq   int                     `yaml:"MaxConcReq"`
-	DistAlgo     string                  `yaml:"DistAlgo"`
-	TLSCert      string                  `yaml:"TLSCert"`
-	TLSKey       string                  `yaml:"TLSKey"`
-	Servers      map[string]ServerConfig `yaml:"Servers"`
-	ServerConfig []ServerConfig          `yaml:"ServerConfig"`
+	ProxyPort      string                  `yaml:"ProxyPort"`
+	NumWorkers     int                     `yaml:"NumWorkers"`
+	MaxConcReq     int                     `yaml:"MaxConcReq"`
+	DistAlgo       string                  `yaml:"DistAlgo"`
+	TLSCert        string                  `yaml:"TLSCert"`
+	TLSKey         string                  `yaml:"TLSKey"`
+	RateLimitRPS   float64                 `yaml:"RateLimitRPS"`
+	RateLimitBurst int                     `yaml:"RateLimitBurst"`
+	Servers        map[string]ServerConfig `yaml:"Servers"`
+	ServerConfig   []ServerConfig          `yaml:"ServerConfig"`
 }
 
 // ServerConfig defines a backend server group and its routing configuration.
@@ -82,12 +85,14 @@ type ProxyHeader struct {
 
 type configFile struct {
 	Proxy struct {
-		ProxyPort  string `yaml:"ProxyPort"`
-		NumWorkers int    `yaml:"NumWorkers"`
-		MaxConcReq int    `yaml:"MaxConcReq"`
-		DistAlgo   string `yaml:"DistAlgo"`
-		TLSCert    string `yaml:"TLSCert"`
-		TLSKey     string `yaml:"TLSKey"`
+		ProxyPort      string  `yaml:"ProxyPort"`
+		NumWorkers     int     `yaml:"NumWorkers"`
+		MaxConcReq     int     `yaml:"MaxConcReq"`
+		DistAlgo       string  `yaml:"DistAlgo"`
+		TLSCert        string  `yaml:"TLSCert"`
+		TLSKey         string  `yaml:"TLSKey"`
+		RateLimitRPS   float64 `yaml:"RateLimitRPS"`
+		RateLimitBurst int     `yaml:"RateLimitBurst"`
 	} `yaml:"Proxy"`
 	Servers map[string]ServerConfig `yaml:"Servers"`
 }
@@ -108,12 +113,14 @@ func LoadConfigFromPath(path string) (Proxy, error) {
 	}
 
 	proxy := Proxy{
-		ProxyPort:  rawConfig.Proxy.ProxyPort,
-		NumWorkers: rawConfig.Proxy.NumWorkers,
-		MaxConcReq: rawConfig.Proxy.MaxConcReq,
-		DistAlgo:   rawConfig.Proxy.DistAlgo,
-		TLSCert:    rawConfig.Proxy.TLSCert,
-		TLSKey:     rawConfig.Proxy.TLSKey,
+		ProxyPort:      rawConfig.Proxy.ProxyPort,
+		NumWorkers:     rawConfig.Proxy.NumWorkers,
+		MaxConcReq:     rawConfig.Proxy.MaxConcReq,
+		DistAlgo:       rawConfig.Proxy.DistAlgo,
+		TLSCert:        rawConfig.Proxy.TLSCert,
+		TLSKey:         rawConfig.Proxy.TLSKey,
+		RateLimitRPS:   rawConfig.Proxy.RateLimitRPS,
+		RateLimitBurst: rawConfig.Proxy.RateLimitBurst,
 
 		Servers: rawConfig.Servers,
 	}
@@ -138,6 +145,15 @@ func (p *Proxy) Validate() error {
 	}
 	if (p.TLSCert == "") != (p.TLSKey == "") {
 		return errors.New("both TLSCert and TLSKey must be set together")
+	}
+	if math.IsNaN(p.RateLimitRPS) || math.IsInf(p.RateLimitRPS, 0) || p.RateLimitRPS < 0 {
+		return fmt.Errorf("RateLimitRPS must be a finite number >= 0, got %v", p.RateLimitRPS)
+	}
+	if p.RateLimitBurst < 0 {
+		return fmt.Errorf("RateLimitBurst must be >= 0, got %d", p.RateLimitBurst)
+	}
+	if p.RateLimitBurst > 0 && p.RateLimitRPS == 0 {
+		return errors.New("RateLimitBurst requires RateLimitRPS > 0")
 	}
 	switch p.DistAlgo {
 	case "ROUND_ROBIN", "RANDOM", "LEAST_CONNECTION", "LEAST_CONN":

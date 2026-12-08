@@ -3,6 +3,10 @@ Proxy:
   NumWorkers: 3000
   MaxConcReq: 20000
   DistAlgo: ROUND_ROBIN
+  # TLSCert: cert.pem
+  # TLSKey: key.pem
+  # RateLimitRPS: 100
+  # RateLimitBurst: 200
 
 Servers:
   Server1:
