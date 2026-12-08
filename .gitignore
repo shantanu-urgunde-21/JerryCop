@@ -3,3 +3,7 @@ bench/
 *.exe
 *.exe~
 bin/
+.codegraph/
+.github/
+.projectmem/
+.vscode/
