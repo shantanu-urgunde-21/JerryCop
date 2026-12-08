@@ -60,13 +60,20 @@ func (s *HTTPListener) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 
 func limitMiddleware(maxConcurrent int, next http.Handler) http.Handler {
+	if maxConcurrent < 1 {
+		maxConcurrent = 1
+	}
 	// A buffered channel acts as an semaphore
 	semaphore := make(chan struct{}, maxConcurrent)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Acquire a slot. If full, this blocks until a slot opens up.
-		semaphore <- struct{}{}
-		
+		// Acquire a slot. If full, wait unless the client disconnects first.
+		select {
+		case semaphore <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+
 		// Ensure the slot is released when the request finishes
 		defer func() { <-semaphore }()
 

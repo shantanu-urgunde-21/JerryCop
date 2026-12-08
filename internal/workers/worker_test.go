@@ -221,3 +221,43 @@ func TestForwardRequest_ProxyHeaders(t *testing.T) {
 		t.Fatalf("unexpected headers: Host=%q X-Real-IP=%q X-Forwarded-For=%q", gotHost, gotRealIP, gotFwdFor)
 	}
 }
+
+func TestCopyHeaders_ConnectionNominated(t *testing.T) {
+	src := http.Header{
+		"Connection":   []string{"X-Hop-Secret, Keep-Alive"},
+		"X-Hop-Secret": []string{"drop"},
+		"X-Keep":       []string{"stay"},
+	}
+	dest := make(http.Header)
+
+	copyHeaders(src, dest)
+
+	if dest.Get("Connection") != "" || dest.Get("X-Hop-Secret") != "" {
+		t.Fatalf("expected Connection and nominated header stripped, got %v", dest)
+	}
+	if dest.Get("X-Keep") != "stay" {
+		t.Fatalf("expected X-Keep preserved, got %q", dest.Get("X-Keep"))
+	}
+}
+
+func TestForwardRequest_RedirectNotFollowed(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://example.com/next")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer backend.Close()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/redir", nil)
+	job := &request.RequestsJob{ID: "redir", Req: req, Writer: rec, Done: make(chan struct{})}
+
+	forwardRequest(job, defaultClient, backend.URL+"/redir", configparser.ProxyHeader{})
+
+	resp := rec.Result()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 Found, got %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Location") != "http://example.com/next" {
+		t.Fatalf("expected Location preserved, got %q", resp.Header.Get("Location"))
+	}
+}

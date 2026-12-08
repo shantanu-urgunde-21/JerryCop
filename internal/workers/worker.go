@@ -4,8 +4,13 @@ import (
 	configParser "JerryCop/internal/configParser"
 	request "JerryCop/internal/request"
 	router "JerryCop/internal/router"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/textproto"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,12 +22,16 @@ var defaultTransport = &http.Transport{
 	MaxIdleConns:        20000,
 	MaxIdleConnsPerHost: 5000,
 	IdleConnTimeout:     90 * time.Second,
+	DisableCompression:  true,
 }
 
 // Shared HTTP Client
 var defaultClient = &http.Client{
 	Transport: defaultTransport,
 	Timeout:   30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 }
 
 // 32KB buffer that can be shared
@@ -108,7 +117,7 @@ var hopHeaders = map[string]bool{
 // It copies the incoming headers, executes the request using client,
 // and then copies the response headers and status code to job.Writer and sends to client
 func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL string, headers configParser.ProxyHeader) {
-	upstreamReq, err := http.NewRequest(job.Req.Method, targetURL, job.Req.Body)
+	upstreamReq, err := http.NewRequestWithContext(job.Req.Context(), job.Req.Method, targetURL, job.Req.Body)
 	if err != nil {
 		http.Error(job.Writer, "Bad Gateway", http.StatusBadGateway)
 		return
@@ -129,7 +138,14 @@ func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL str
 
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
-		http.Error(job.Writer, "Bad Gateway", http.StatusBadGateway)
+		if job.Req.Context().Err() != nil {
+			return
+		}
+		if isTimeoutErr(err) {
+			http.Error(job.Writer, "Gateway Timeout", http.StatusGatewayTimeout)
+		} else {
+			http.Error(job.Writer, "Bad Gateway", http.StatusBadGateway)
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -142,10 +158,34 @@ func forwardRequest(job *request.RequestsJob, client *http.Client, targetURL str
 	io.CopyBuffer(job.Writer, resp.Body, *buf)
 }
 
+func isTimeoutErr(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // CopyHeaders copies headers while filtering out hop-by-hop transport headers.
 func copyHeaders(src, dest http.Header) {
+	var extra map[string]bool
+	if connVals := src["Connection"]; len(connVals) > 0 {
+		for _, v := range connVals {
+			for _, part := range strings.Split(v, ",") {
+				tok := strings.TrimSpace(part)
+				if tok == "" {
+					continue
+				}
+				if extra == nil {
+					extra = make(map[string]bool)
+				}
+				extra[textproto.CanonicalMIMEHeaderKey(tok)] = true
+			}
+		}
+	}
+
 	for k, vv := range src {
-		if hopHeaders[k] {
+		if hopHeaders[k] || extra[k] {
 			continue
 		}
 		for _, v := range vv {

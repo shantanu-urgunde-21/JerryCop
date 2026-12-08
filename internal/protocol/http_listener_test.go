@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"JerryCop/internal/request"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -97,4 +98,37 @@ func TestHTTPListener_HandleRequest(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", rec.Code)
 	}
+}
+
+func TestLimitMiddleware_CanceledContext(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	limited := limitMiddleware(1, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	go func() {
+		limited.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/hold", nil))
+	}()
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest("GET", "/wait", nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		limited.ServeHTTP(httptest.NewRecorder(), req)
+		close(done)
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected limitMiddleware to exit promptly when client context is canceled")
+	}
+	close(release)
 }

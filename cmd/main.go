@@ -6,6 +6,7 @@ import (
 	request "JerryCop/internal/request"
 	"JerryCop/internal/router"
 	workers "JerryCop/internal/workers"
+	"context"
 	"flag"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -27,6 +29,10 @@ func main() {
 
 	if err != nil {
 		fmt.Println("Error loading config:", err)
+		os.Exit(1)
+	}
+	if err := ProxySettings.Validate(); err != nil {
+		fmt.Println("Invalid config:", err)
 		os.Exit(1)
 	}
 
@@ -71,8 +77,10 @@ func main() {
 	<-done
 	fmt.Println("Interrupted! Shutting down...")
 
-	// Stop the Listener
-	_ = Listener.Server.Close()
+	// Drain active HTTP handlers before closing shard channels so sends never panic.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = Listener.Server.Shutdown(ctx)
 
 	// Tell the workers threads to stop taking the requests.
 	for _, ch := range shardedChans {
