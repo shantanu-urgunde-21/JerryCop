@@ -2,6 +2,9 @@ package protocol
 
 import (
 	"JerryCop/internal/request"
+	"context"
+	"crypto/tls"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -12,12 +15,29 @@ import (
 
 var reqCounter atomic.Uint64
 
+// ListenerConfig configures an HTTPListener instance.
+type ListenerConfig struct {
+	Addr       string
+	MaxConcReq int
+	TLSCert    string
+	TLSKey     string
+}
+
 type HTTPListener struct {
 	Server       *http.Server
 	ShardedChans []chan request.RequestsJob
+	TLSCert      string
+	TLSKey       string
 }
 
 func NewHTTPListener(listenAddr string, MaxConcReq int, ShardedChans []chan request.RequestsJob) *HTTPListener {
+	return NewHTTPListenerWithConfig(ListenerConfig{
+		Addr:       listenAddr,
+		MaxConcReq: MaxConcReq,
+	}, ShardedChans)
+}
+
+func NewHTTPListenerWithConfig(cfg ListenerConfig, ShardedChans []chan request.RequestsJob) *HTTPListener {
 	if len(ShardedChans) == 0 {
 		return nil
 	}
@@ -26,14 +46,23 @@ func NewHTTPListener(listenAddr string, MaxConcReq int, ShardedChans []chan requ
 
 	listener := &HTTPListener{
 		ShardedChans: ShardedChans,
+		TLSCert:      cfg.TLSCert,
+		TLSKey:       cfg.TLSKey,
 	}
 
 	mux.PathPrefix("/").HandlerFunc(listener.handleRequest)
 
-	Limit := limitMiddleware(MaxConcReq, mux)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+
+	Limit := limitMiddleware(cfg.MaxConcReq, mux)
 	listener.Server = &http.Server{
-		Addr:         listenAddr,
+		Addr:         cfg.Addr,
 		Handler:      Limit,
+		Protocols:    protocols,
+		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
 		WriteTimeout: time.Second * 30,
 		ReadTimeout:  time.Second * 10,
 		IdleTimeout:  time.Minute,
@@ -82,9 +111,15 @@ func limitMiddleware(maxConcurrent int, next http.Handler) http.Handler {
 }
 
 func (s *HTTPListener) Listen() error {
-
-	if err := s.Server.ListenAndServe(); err != nil {
-		return err
+	if (s.TLSCert == "") != (s.TLSKey == "") {
+		return errors.New("both TLSCert and TLSKey must be set together")
 	}
-	return nil
+	if s.TLSCert != "" {
+		return s.Server.ListenAndServeTLS(s.TLSCert, s.TLSKey)
+	}
+	return s.Server.ListenAndServe()
+}
+
+func (s *HTTPListener) Shutdown(ctx context.Context) error {
+	return s.Server.Shutdown(ctx)
 }
