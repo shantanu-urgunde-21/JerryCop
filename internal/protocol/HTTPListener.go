@@ -21,6 +21,9 @@ type ListenerConfig struct {
 	MaxConcReq int
 	TLSCert    string
 	TLSKey     string
+
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 type HTTPListener struct {
@@ -28,6 +31,7 @@ type HTTPListener struct {
 	ShardedChans []chan request.RequestsJob
 	TLSCert      string
 	TLSKey       string
+	rateLimiter  *IPRateLimiter
 }
 
 func NewHTTPListener(listenAddr string, MaxConcReq int, ShardedChans []chan request.RequestsJob) *HTTPListener {
@@ -57,10 +61,15 @@ func NewHTTPListenerWithConfig(cfg ListenerConfig, ShardedChans []chan request.R
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
 
-	Limit := limitMiddleware(cfg.MaxConcReq, mux)
+	handler := limitMiddleware(cfg.MaxConcReq, mux)
+	if cfg.RateLimitRPS > 0 {
+		listener.rateLimiter = NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
+		handler = rateLimitMiddleware(listener.rateLimiter, handler)
+	}
+
 	listener.Server = &http.Server{
 		Addr:         cfg.Addr,
-		Handler:      Limit,
+		Handler:      handler,
 		Protocols:    protocols,
 		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
 		WriteTimeout: time.Second * 30,
@@ -86,7 +95,6 @@ func (s *HTTPListener) handleRequest(w http.ResponseWriter, r *http.Request) {
 	s.ShardedChans[shard] <- job
 	<-done
 }
-
 
 func limitMiddleware(maxConcurrent int, next http.Handler) http.Handler {
 	if maxConcurrent < 1 {
@@ -121,5 +129,8 @@ func (s *HTTPListener) Listen() error {
 }
 
 func (s *HTTPListener) Shutdown(ctx context.Context) error {
+	if s.rateLimiter != nil {
+		s.rateLimiter.Stop()
+	}
 	return s.Server.Shutdown(ctx)
 }

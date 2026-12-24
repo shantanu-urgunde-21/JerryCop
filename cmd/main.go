@@ -63,6 +63,9 @@ func main() {
 		MaxConcReq: ProxySettings.MaxConcReq,
 		TLSCert:    ProxySettings.TLSCert,
 		TLSKey:     ProxySettings.TLSKey,
+
+		RateLimitRPS:   ProxySettings.RateLimitRPS,
+		RateLimitBurst: ProxySettings.RateLimitBurst,
 	}, shardedChans)
 	if Listener == nil {
 		fmt.Printf("Error creating Listener for port %s\n", ProxySettings.ProxyPort)
